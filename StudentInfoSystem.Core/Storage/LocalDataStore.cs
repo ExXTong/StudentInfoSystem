@@ -75,7 +75,9 @@ public class LocalDataStore
     {
         var salt = RandomNumberGenerator.GetBytes(16);
         var hash = HashPassword(password, salt);
-        Save("default", "credentials", new SavedCredentials
+        // 以用户名为槽位键：旧实现固定写 "default"，同一台机器换人使用后
+        // 前一位用户的本地凭据会被直接覆盖（本地免密登录失效）。
+        Save(username, "credentials", new SavedCredentials
         {
             Username = username,
             PasswordHash = Convert.ToBase64String(hash),
@@ -83,6 +85,12 @@ public class LocalDataStore
         });
     }
 
+    public SavedCredentials? LoadCredentials(string username)
+    {
+        return Load<SavedCredentials>(username, "credentials");
+    }
+
+    /// <summary>兼容旧调用：读取默认槽位（仅在未指定用户名时使用）。</summary>
     public SavedCredentials? LoadCredentials()
     {
         return Load<SavedCredentials>("default", "credentials");
@@ -90,7 +98,8 @@ public class LocalDataStore
 
     public bool VerifyLocalCredentials(string username, string password)
     {
-        var saved = LoadCredentials();
+        // 先按用户名查；查不到再回退到旧的 "default" 槽位，保证升级前保存的凭据仍可用
+        var saved = LoadCredentials(username) ?? LoadCredentials();
         if (saved == null
             || !string.Equals(saved.Username, username, StringComparison.Ordinal)
             || string.IsNullOrEmpty(saved.PasswordHash)
@@ -129,6 +138,17 @@ public class LocalDataStore
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM user_data WHERE username='default' AND key='credentials';";
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>清除指定用户的本地凭据（SaveCredentials 现在按用户名分槽位）。</summary>
+    public void ClearCredentials(string username)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM user_data WHERE username=$username AND key='credentials';";
+        command.Parameters.AddWithValue("$username", username);
         command.ExecuteNonQuery();
     }
 

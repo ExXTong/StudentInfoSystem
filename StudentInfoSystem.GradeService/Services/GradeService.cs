@@ -108,7 +108,7 @@ namespace StudentInfoSystem.GradeService.Services
             }
             finally
             {
-                await _portal.LogoutAsync();
+                await _portal.ReleaseAsync();
             }
         }
 

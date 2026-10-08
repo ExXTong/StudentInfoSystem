@@ -77,7 +77,19 @@ namespace StudentInfoSystem.ScheduleService.Services
                 var semesterId = semesterMatch.Success ? semesterMatch.Groups[1].Value : "";
 
                 var idsMatch = Regex.Match(courseTablePage, @"bg\.form\.addInput\(form,""ids"",""(\d+)""\)");
-                var ids = idsMatch.Success ? idsMatch.Groups[1].Value : (request.TableType == "std" ? "676535" : "2183");
+                if (!idsMatch.Success)
+                {
+                    // `ids` 决定"查谁的课表"。以前解析失败会回退到写死的开发者账号
+                    // （676535 / 2183），等于静默用别人的身份查询并返回他人课表。
+                    // 宁可失败也不能返回错误的人的数据。
+                    _logger.LogError("课表页面未解析到 ids（页面结构可能已变更），拒绝使用硬编码回退");
+                    return new ScheduleResponse
+                    {
+                        Success = false,
+                        ErrorMessage = "课表页结构变化，未解析到用户标识（ids），请联系维护者更新解析规则"
+                    };
+                }
+                var ids = idsMatch.Groups[1].Value;
 
                 var projectId = "1";
                 var projectMatch = Regex.Match(courseTablePage, @"name=""project\.id""[^>]*value=""([^""]*)""|value=""(\d+)""[^>]*name=""project\.id""");
@@ -88,9 +100,14 @@ namespace StudentInfoSystem.ScheduleService.Services
 
                 if (string.IsNullOrEmpty(semesterId))
                 {
-                    // 初始页面 semester.id 由前端 JS 动态填充，这里先回退到常用学期 ID
-                    semesterId = "194";
-                    _logger.LogWarning("课表页面未解析到 semester.id，使用默认 194");
+                    // 同样不能回退到写死的学期 ID：那会返回一个与用户所选学期无关的课表，
+                    // 而前端标题仍按用户选择渲染，形成"看起来对、其实是别的学期"的错觉。
+                    _logger.LogError("课表页面未解析到 semester.id，拒绝使用硬编码回退");
+                    return new ScheduleResponse
+                    {
+                        Success = false,
+                        ErrorMessage = "课表页结构变化，未解析到学期标识（semester.id），请联系维护者更新解析规则"
+                    };
                 }
 
                 var scheduleHtml = await _portal.GetCourseTableDataAsync(semesterId, projectId, ids, request.TableType);
@@ -120,7 +137,7 @@ namespace StudentInfoSystem.ScheduleService.Services
             }
             finally
             {
-                await _portal.LogoutAsync();
+                await _portal.ReleaseAsync();
             }
         }
 

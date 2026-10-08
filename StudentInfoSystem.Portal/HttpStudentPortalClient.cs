@@ -165,19 +165,21 @@ namespace StudentInfoSystem.Portal
             request.Headers.TryAddWithoutValidation("Sec-Fetch-User", "?1");
             request.Headers.TryAddWithoutValidation("Upgrade-Insecure-Requests", "1");
 
-            var response = await ThrottledSendAsync(request);
+            using var response = await ThrottledSendAsync(request);
             var location = response.Headers.Location?.ToString() ?? "";
 
             if ((int)response.StatusCode is 301 or 302 && location.Contains("ticket="))
             {
-                var ticketResponse = await _httpClient.GetAsync(location);
+                // 票据跳转也必须走限流，并释放响应对象（否则连接池回收被推迟）
+                using var ticketResponse = await ThrottledSendAsync(new HttpRequestMessage(HttpMethod.Get, location));
                 if ((int)ticketResponse.StatusCode is 301 or 302 && ticketResponse.Headers.Location != null)
                 {
-                    await _httpClient.GetAsync(ticketResponse.Headers.Location.ToString());
+                    using var finalResponse = await ThrottledSendAsync(
+                        new HttpRequestMessage(HttpMethod.Get, ticketResponse.Headers.Location.ToString()));
                 }
                 else
                 {
-                    await _httpClient.GetAsync(location);
+                    using var retryResponse = await ThrottledSendAsync(new HttpRequestMessage(HttpMethod.Get, location));
                 }
 
                 _loggedIn = true;
@@ -244,7 +246,7 @@ namespace StudentInfoSystem.Portal
                 Content = form
             };
             request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
-            var response = await ThrottledSendAsync(request);
+            using var response = await ThrottledSendAsync(request);
             return await response.Content.ReadAsStringAsync();
         }
 
@@ -254,6 +256,9 @@ namespace StudentInfoSystem.Portal
             _cookieContainer.GetCookies(new Uri(_options.EamsBaseUrl)).ToList().ToList().ForEach(c => c.Expired = true);
             return Task.CompletedTask;
         }
+
+        /// <summary>单次使用结束；真实登出请用 LogoutAsync。</summary>
+        public Task ReleaseAsync() => Task.CompletedTask;
 
         private void EnsureLoggedIn()
         {

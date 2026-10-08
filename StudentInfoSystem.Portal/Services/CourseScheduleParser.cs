@@ -814,22 +814,52 @@ public static class CourseScheduleParser
         }
 
         /// <summary>
-        /// 处理周次模式字符串
+        /// 处理周次模式字符串。
+        ///
+        /// 返回与 <see cref="GetWeeksFromPattern"/> 完全一致的规范模式串：
+        /// 第 i 个字符为 '1' 表示第 i+1 周有课。
+        ///
+        /// 旧实现是「整串反转再去前导 0」，与 GetWeeksFromPattern（在原串上从下标 1
+        /// 开始扫描）对同一输入给出互相矛盾的周次：pattern="1000…0" 会得到
+        /// WeekInfo="1" 而 Weeks=[]，前端按 Weeks 过滤时该课程在任何单周视图里消失。
         /// </summary>
         public static string ProcessWeekPattern(string weekPattern)
         {
-            // 反转字符串并移除前导零
-            string reversed = new string(weekPattern.Reverse().ToArray());
-            return reversed.TrimStart('0');
+            if (string.IsNullOrEmpty(weekPattern))
+            {
+                return string.Empty;
+            }
+
+            var weeks = GetWeeksFromPattern(weekPattern);
+            if (weeks.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            int maxWeek = weeks.Max();
+            var chars = new char[maxWeek];
+            for (int i = 0; i < maxWeek; i++)
+            {
+                chars[i] = weeks.Contains(i + 1) ? '1' : '0';
+            }
+            return new string(chars);
         }
 
         /// <summary>
-        /// 从周次模式中获取上课周次列表
+        /// 从周次模式中获取上课周次列表。
+        ///
+        /// 约定：模式串第 0 位是标志位，第 i 位（i≥1）表示第 i 周。
+        /// 该约定由页面 JS 生成、前端周筛选也依赖它，因此保持不变。
         /// </summary>
         public static List<int> GetWeeksFromPattern(string weekPattern)
         {
             List<int> weeks = new List<int>();
-            
+
+            if (string.IsNullOrEmpty(weekPattern))
+            {
+                return weeks;
+            }
+
             for (int i = 1; i < weekPattern.Length; i++) // 从1开始，因为第二个字符代表第一周
             {
                 if (weekPattern[i] == '1')
@@ -925,10 +955,13 @@ public static class CourseScheduleParser
                     c.TeacherName == newCourse.TeacherName
                 ) &&
                 (
-                    // 条件4: 节次重叠或至少一方没有节次信息
-                    c.Periods.Count == 0 || 
+                    // 条件4: 节次重叠、相邻，或至少一方没有节次信息。
+                    // 连堂课在教务系统里是两个相邻但不重叠的 activity（第3节、第4节），
+                    // 只判重叠会让它们永远合不上，FormattedPeriods 也就出不来"第3-4节"。
+                    c.Periods.Count == 0 ||
                     newCourse.Periods.Count == 0 ||
-                    c.Periods.Any(p => newCourse.Periods.Contains(p))
+                    c.Periods.Any(p => newCourse.Periods.Contains(p)) ||
+                    c.Periods.Any(p => newCourse.Periods.Any(q => Math.Abs(p - q) == 1))
                 ));
             
             if (existingCourse != null)

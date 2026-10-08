@@ -67,7 +67,7 @@ namespace StudentInfoSystem.StudentService.Services
             }
             finally
             {
-                await _portal.LogoutAsync();
+                await _portal.ReleaseAsync();
                 _semaphore.Release();
             }
         }

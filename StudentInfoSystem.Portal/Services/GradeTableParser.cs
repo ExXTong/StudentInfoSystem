@@ -135,19 +135,10 @@ public static class GradeTableParser
                         string semesterText = cells[0].InnerText.Trim();
                         if (!string.IsNullOrEmpty(semesterText))
                         {
-                            // 尝试从类似"2023-2024 1"的格式中提取学年和学期
-                            var parts = semesterText.Split(SemesterSeparators, StringSplitOptions.RemoveEmptyEntries);
-                            if (parts.Length >= 2)
-                            {
-                                grade.Year = parts[0].Trim(); // 例如"2023-2024"
-                                grade.Term = parts[1].Trim(); // 例如"1"或"2"
-                            }
-                            else
-                            {
-                                // 使用正则表达式提取方法
-                                grade.Year = ExtractAcademicYear(semesterText);
-                                grade.Term = ExtractAcademicTerm(semesterText);
-                            }
+                            // "2023-2024 1" 必须先按正则取出完整学年，不能按 '-' 拆分
+                            // （拆分会让 Year 变成 "2023"，与调用方传入的 "2023-2024" 匹配不上）
+                            grade.Year = ExtractAcademicYear(semesterText);
+                            grade.Term = ExtractAcademicTerm(semesterText);
                         }
                     }
                     
@@ -401,6 +392,15 @@ public static class GradeTableParser
         /// </summary>
         public static string ExtractAcademicYear(string semesterText)
         {
+            // 优先匹配裸的 "2023-2024" 学年格式。
+            // 不能先按 '-' 拆分：那样 "2023-2024 1" 会变成 ["2023","2024","1"]，
+            // 学年被截成 "2023"，与调用方传入的 "2023-2024" 永远匹配不上。
+            var bareYear = Regex.Match(semesterText, @"(\d{4}\s*-\s*\d{4})");
+            if (bareYear.Success)
+            {
+                return bareYear.Groups[1].Value.Trim();
+            }
+
             var match = YearRegex.Match(semesterText);
             if (match.Success)
             {
@@ -414,18 +414,11 @@ public static class GradeTableParser
                 }
             }
             
-            // 尝试根据常见格式直接拆分
-            string[] parts = semesterText.Split(SemesterSeparators, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length > 0)
+            // 兜底：单一年份
+            var singleYear = Regex.Match(semesterText, @"\d{4}");
+            if (singleYear.Success)
             {
-                // 寻找类似于"2023-2024"格式的部分
-                foreach (var part in parts)
-                {
-                    if (Regex.IsMatch(part, @"\d{4}-\d{4}"))
-                    {
-                        return part.Trim();
-                    }
-                }
+                return singleYear.Value;
             }
             
             return string.Empty;
@@ -458,7 +451,15 @@ public static class GradeTableParser
             {
                 return "2";
             }
-            
+
+            // 兜底：形如 "2023-2024 1" 的裸格式 —— 去掉学年部分后取单独的学期数字
+            var withoutYear = Regex.Replace(semesterText, @"\d{4}\s*-\s*\d{4}", " ");
+            var termMatch = Regex.Match(withoutYear, @"\b([1-4])\b");
+            if (termMatch.Success)
+            {
+                return termMatch.Groups[1].Value;
+            }
+
             return string.Empty;
         }
         

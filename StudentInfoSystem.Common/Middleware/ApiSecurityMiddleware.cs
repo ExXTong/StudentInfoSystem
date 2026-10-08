@@ -46,8 +46,18 @@ namespace StudentInfoSystem.Common.Middleware
                     return;
                 }
             }
+            else
+            {
+                // 未配置共享密钥时 X-Gateway-Source 可被任意客户端伪造，
+                // 身份头随之不可信。显式告警，避免生产环境在“看似正常”下裸奔。
+                _logger.LogWarning(
+                    "Security:GatewaySecret 未配置：下游无法验证请求确实来自网关，" +
+                    "X-Gateway-Source / X-User-Name 可被直接伪造，请在生产环境配置该密钥");
+            }
 
             // 3. 获取并存储用户名，供后续使用
+            //    注意：该头由网关在剥离客户端同名头之后重新写入（见 Gateway/Program.cs）。
+            //    下游服务不能单独把 X-User-Name 当作可信身份来源。
             if (context.Request.Headers.TryGetValue("X-User-Name", out var userNameValue))
             {
                 context.Items["Username"] = userNameValue.ToString();

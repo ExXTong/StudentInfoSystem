@@ -131,14 +131,20 @@ app.MapReverseProxy(proxyPipeline =>
     // 添加中间件来处理请求转发
     proxyPipeline.Use(async (context, next) =>
     {
-        // 使用TryAdd而不是Add，避免重复添加
-        context.Request.Headers.TryAdd("X-Gateway-Source", "StudentInfoGateway");
+        // 安全：客户端可能自带 X-User-Name / X-Gateway-* 伪造身份。
+        // 必须先剥离，再由网关按已验证的 JWT claim 重新写入；
+        // 用 TryAdd 会在同名头已存在时静默失败，等于把伪造值原样透传给下游。
+        context.Request.Headers.Remove("X-User-Name");
+        context.Request.Headers.Remove("X-Gateway-Secret");
+        context.Request.Headers.Remove("X-Gateway-Source");
+
+        context.Request.Headers["X-Gateway-Source"] = "StudentInfoGateway";
 
         // 如果配置了共享密钥，则传给下游服务用于二次校验
         var gatewaySecret = app.Configuration["Security:GatewaySecret"];
         if (!string.IsNullOrWhiteSpace(gatewaySecret))
         {
-            context.Request.Headers.TryAdd("X-Gateway-Secret", gatewaySecret);
+            context.Request.Headers["X-Gateway-Secret"] = gatewaySecret;
         }
 
         // 如果用户已经通过身份验证，提取用户信息并传递给下游服务
@@ -153,8 +159,8 @@ app.MapReverseProxy(proxyPipeline =>
 
             if (usernameClaim != null)
             {
-                // 将用户名添加到请求头（使用 TryAdd 避免重复）
-                context.Request.Headers.TryAdd("X-User-Name", usernameClaim.Value);
+                // 只有通过认证才写入身份头（前面已剥离客户端伪造值）
+                context.Request.Headers["X-User-Name"] = usernameClaim.Value;
             }
             
             // 添加调试日志

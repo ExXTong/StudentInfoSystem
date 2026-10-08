@@ -7,7 +7,7 @@ using StudentInfoSystem.Core.Storage;
 
 namespace StudentInfoSystem.Core.Session;
 
-public class PortalSession
+public class PortalSession : IDisposable
 {
     private readonly StudentPortalOptions _options;
     private readonly LocalDataStore _store;
@@ -38,6 +38,8 @@ public class PortalSession
             return (true, "本地登录成功");
         }
 
+        // 释放上一次登录遗留的客户端，避免重复登录累积连接池
+        DisposePortal();
         _portal = new HttpStudentPortalClient(_options, NullLogger<HttpStudentPortalClient>.Instance);
         var ok = await _portal.LoginAsync(username, password);
         if (!ok)
@@ -97,11 +99,31 @@ public class PortalSession
     public void Clear()
     {
         _store.ClearUserData(_sessionUsername ?? "default");
+        // 凭据现在按用户名分槽位，两个槽位都要清（含升级前遗留的 default 槽位）
+        if (!string.IsNullOrEmpty(_sessionUsername))
+        {
+            _store.ClearCredentials(_sessionUsername);
+        }
         _store.ClearCredentials();
         _secureStore.Clear();
         _sessionUsername = null;
         _sessionPassword = null;
         _loggedIn = false;
         _portalLoggedIn = false;
+
+        // 会话持有的 HttpStudentPortalClient（含 HttpClient/连接池）必须释放，
+        // 否则反复"登录/更新数据"会不断累积连接
+        DisposePortal();
     }
+
+    private void DisposePortal()
+    {
+        if (_portal is IDisposable disposable)
+        {
+            try { disposable.Dispose(); } catch { /* 释放失败不应影响调用方 */ }
+        }
+        _portal = null;
+    }
+
+    public void Dispose() => DisposePortal();
 }

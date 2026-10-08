@@ -233,9 +233,16 @@ public class MainActivity : Activity
             var portal = _session.Portal;
             var page = await portal.GetCourseTablePageAsync();
             var semMatch = Regex.Match(page ?? "", @"name=""semester.id""\s+value=""([^""]*)""");
-            var semesterId = semMatch.Success ? semMatch.Groups[1].Value : "194";
             var idsMatch = Regex.Match(page ?? "", @"bg\.form\.addInput\(form,""ids"",""(\d+)""\)");
-            var ids = idsMatch.Success ? idsMatch.Groups[1].Value : "676535";
+            if (!semMatch.Success || !idsMatch.Success)
+            {
+                // ids 决定"查谁的课表"，semester.id 决定"查哪个学期"。
+                // 以前解析失败会回退到写死的 194 / 676535（开发者账号），
+                // 等于静默展示别人的课表。宁可报错。
+                throw new InvalidOperationException("课表页结构变化，未解析到 ids / semester.id，请更新解析规则");
+            }
+            var semesterId = semMatch.Groups[1].Value;
+            var ids = idsMatch.Groups[1].Value;
             var html = await portal.GetCourseTableDataAsync(semesterId, "1", ids, "std");
             var list = SimpleScheduleParser.ParseScheduleSummary(html ?? "");
             _status.Text = $"课表课程 {list.Count} 条";

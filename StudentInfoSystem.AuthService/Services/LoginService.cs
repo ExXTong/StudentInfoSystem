@@ -114,7 +114,7 @@ namespace StudentInfoSystem.AuthService.Services
             }
             finally
             {
-                await _portal.LogoutAsync();
+                await _portal.ReleaseAsync();
             }
         }
 

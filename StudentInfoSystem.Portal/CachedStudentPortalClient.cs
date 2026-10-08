@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,6 +23,28 @@ namespace StudentInfoSystem.Portal
         public CachedStudentPortalClient(Func<HttpStudentPortalClient> factory)
         {
             _factory = factory ?? throw new ArgumentNullException(nameof(factory));
+        }
+
+        /// <summary>
+        /// 密码凭据摘要：随机盐 + SHA-256，只用于判断"缓存会话是否属于同一个密码"。
+        /// 不存明文密码；盐随条目随机生成，因此无法用彩虹表反推。
+        /// 真正的密码校验仍由上游 LoginService / 教务系统负责，这里只是补上
+        /// "缓存命中不等于密码正确"这一道检查。
+        /// </summary>
+        private static string DigestPassword(string password, byte[] salt)
+        {
+            var passwordBytes = Encoding.UTF8.GetBytes(password ?? string.Empty);
+            var buffer = new byte[salt.Length + passwordBytes.Length];
+            Buffer.BlockCopy(salt, 0, buffer, 0, salt.Length);
+            Buffer.BlockCopy(passwordBytes, 0, buffer, salt.Length, passwordBytes.Length);
+            return Convert.ToHexString(SHA256.HashData(buffer));
+        }
+
+        private static bool FixedTimeEquals(string a, string b)
+        {
+            if (a.Length != b.Length) return false;
+            return CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(a), Encoding.ASCII.GetBytes(b));
         }
 
 
@@ -53,15 +77,27 @@ namespace StudentInfoSystem.Portal
 
             if (Cache.TryGetValue(username, out var cached) && !cached.IsExpired)
             {
-                _entry = cached;
-                await cached.Gate.WaitAsync();
-                try
+                // 缓存命中时必须校验密码摘要：旧实现直接 return true，
+                // 等于"用户名即凭证"——任何人拿别人的学号 + 任意密码就能读到
+                // 该用户正在会话中的成绩/课表/学籍。
+                if (FixedTimeEquals(cached.PasswordDigest, DigestPassword(password, cached.PasswordSalt)))
                 {
-                    return true;
+                    _entry = cached;
+                    await cached.Gate.WaitAsync();
+                    try
+                    {
+                        return true;
+                    }
+                    finally
+                    {
+                        cached.Gate.Release();
+                    }
                 }
-                finally
+
+                // 密码不符：丢弃这个缓存条目，走正常登录流程
+                if (Cache.TryRemove(username, out var stale))
                 {
-                    cached.Gate.Release();
+                    try { stale.Client.Dispose(); } catch { }
                 }
             }
 
@@ -69,7 +105,7 @@ namespace StudentInfoSystem.Portal
             var ok = await client.LoginAsync(username, password);
             if (ok)
             {
-                var entry = new Entry(client);
+                var entry = new Entry(client, password);
                 _entry = entry;
                 if (Cache.TryGetValue(username, out var previous))
                 {
@@ -92,6 +128,18 @@ namespace StudentInfoSystem.Portal
         public Task<string> GetCourseTableDataAsync(string semesterId, string projectId, string ids, string kind) =>
             ExecuteAsync(c => c.GetCourseTableDataAsync(semesterId, projectId, ids, kind));
 
+        /// <summary>
+        /// 本次调用结束。只丢弃本实例的引用，<b>不</b>清除共享缓存。
+        /// 各服务在请求 finally 里应调用本方法而不是 LogoutAsync ——
+        /// 后者会把共享缓存条目删掉，导致"每个请求都重新登录教务系统"，
+        /// 缓存形同虚设，同时管理端活跃用户列表恒为空。
+        /// </summary>
+        public Task ReleaseAsync()
+        {
+            _entry = null;
+            return Task.CompletedTask;
+        }
+
         public async Task LogoutAsync()
         {
             if (_entry == null)
@@ -99,18 +147,27 @@ namespace StudentInfoSystem.Portal
                 return;
             }
 
-            await _entry.Gate.WaitAsync();
+            var entry = _entry;
+            _entry = null;
+
+            // 先摘掉缓存条目再登出：否则登出过程中的并发请求会拿到正在失效的会话
+            if (Cache.TryRemove(_username, out var removed))
+            {
+                entry = removed;
+            }
+
+            await entry.Gate.WaitAsync();
             try
             {
-                await _entry.Client.LogoutAsync();
+                await entry.Client.LogoutAsync();
             }
             finally
             {
-                _entry.Gate.Release();
+                entry.Gate.Release();
+                // 旧实现只把条目从字典里移除、从不释放 HttpClient，
+                // 每次请求都会泄漏一个连接池
+                try { entry.Client.Dispose(); } catch { }
             }
-
-            Cache.TryRemove(_username, out _);
-            _entry = null;
         }
 
         private async Task<T> ExecuteAsync<T>(Func<IStudentPortalClient, Task<T>> action)
@@ -133,16 +190,22 @@ namespace StudentInfoSystem.Portal
 
         private class Entry
         {
-            public Entry(HttpStudentPortalClient client)
+            public Entry(HttpStudentPortalClient client, string password)
             {
                 Client = client;
                 CreatedAt = DateTime.UtcNow;
+                PasswordSalt = RandomNumberGenerator.GetBytes(16);
+                PasswordDigest = DigestPassword(password, PasswordSalt);
             }
 
             public HttpStudentPortalClient Client { get; }
             public SemaphoreSlim Gate { get; } = new(1, 1);
             public DateTime CreatedAt { get; }
             public bool IsExpired => DateTime.UtcNow - CreatedAt > CacheTtl;
+
+            /// <summary>该会话建立时所用密码的加盐摘要（不存明文）。</summary>
+            public byte[] PasswordSalt { get; }
+            public string PasswordDigest { get; }
         }
     }
 }

@@ -41,12 +41,15 @@ namespace StudentInfoSystem.Portal.Services
                     continue;
                 }
 
-                var semesterParts = cells[0].InnerText.Split(new[] { ' ', '-' }, StringSplitOptions.RemoveEmptyEntries);
+                // "2023-2024 1" 不能按 {' ', '-'} 拆分：那会把学年截成 "2023"、
+                // 把学期变成 "2024"，导致按学年学期筛选恒为空。
+                // 复用 GradeTableParser 的解析（先取完整学年，再取学期）。
+                var semesterText = cells[0].InnerText.Trim();
 
                 var grade = new GradeInfo
                 {
-                    Year = semesterParts.Length > 0 ? semesterParts[0].Trim() : string.Empty,
-                    Term = semesterParts.Length > 1 ? semesterParts[1].Trim() : string.Empty,
+                    Year = GradeTableParser.ExtractAcademicYear(semesterText),
+                    Term = GradeTableParser.ExtractAcademicTerm(semesterText),
                     CourseCode = cells[1].InnerText.Trim(),
                     CourseNumber = cells[2].InnerText.Trim(),
                     CourseName = cells[3].InnerText.Trim(),

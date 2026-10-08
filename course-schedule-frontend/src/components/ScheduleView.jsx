@@ -209,6 +209,18 @@ const ScheduleView = ({ authToken, currentUser, cachedData, onCacheUpdate }) => 
                   {DAY_NAMES.map((_, dayIndex) => {
                     const day = dayIndex + 1;
                     const cell = timetable.grid[`${day}-${period}`];
+
+                    // 被上方 rowSpan 覆盖的格子必须完全不渲染 <td>：
+                    // 渲染成空 <td> 会被浏览器排到下一列，导致该行之后所有课程右移一格。
+                    const coveredByRowSpan = visibleCourses.some((c) => {
+                      if (Number(c.dayOfWeek) !== day) return false;
+                      const { start, end } = parsePeriodRange(c);
+                      return period > start && period <= end;
+                    });
+                    if (coveredByRowSpan) {
+                      return null;
+                    }
+
                     if (!cell) {
                       return <td key={`${day}-${period}`} className="empty-cell" />;
                     }
